@@ -1,0 +1,1 @@
+Add API integration tests here. Recommended first tests: incident create/list/update, invalid priority, missing incident, AI fallback, and provider timeout fallback.
