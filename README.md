@@ -2,8 +2,6 @@
 
 AI-assisted incident management starter built with React + TypeScript, FastAPI, PostgreSQL/pgvector, Redis, and Kafka. It is designed to run locally without AWS or any paid cloud infrastructure.
 
-> This ZIP is a runnable foundation, not a claim that every enterprise module in the blueprint is already implemented. It includes incident CRUD, a local dashboard, configurable Gemini/Hugging Face AI adapters, PostgreSQL persistence, Redis, Kafka infrastructure, health checks, and a development roadmap.
-
 ## Requirements
 - Docker Desktop with Compose
 - Node.js 20+ (only if running the frontend outside Docker)
