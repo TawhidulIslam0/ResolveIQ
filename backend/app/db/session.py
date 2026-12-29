@@ -1,9 +1,17 @@
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-from app.core.config import settings
+import uuid
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
-engine = create_async_engine(settings.database_url, pool_pre_ping=True)
-SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
-async def get_db():
-    async with SessionLocal() as session:
-        yield session
+async def apply_tenant_context(
+    session: AsyncSession,
+    organization_id: uuid.UUID | None,
+    *,
+    is_platform_admin: bool = False,
+) -> None:
+    org_val = str(organization_id) if organization_id else ""
+    admin_val = "true" if is_platform_admin else "false"
+    await session.execute(
+        text("SELECT set_config('app.current_org_id', :org_id, true), set_config('app.is_platform_admin', :is_admin, true)"),
+        {"org_id": org_val, "is_admin": admin_val},
+    )
