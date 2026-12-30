@@ -5,7 +5,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from app.api.health import router as health_router
-from app.api.incidents import router as incidents_router
+from app.api.v1.auth import router as auth_router
+from app.api.v1.incidents import router as incidents_router
 from app.core.config import settings
 from app.core.logging_context import (
     CorrelationMiddleware,
@@ -13,6 +14,8 @@ from app.core.logging_context import (
     install_exception_handlers,
 )
 from app.db.session import engine
+from app.models import auth as _auth_models  # noqa: F401
+from app.models import incident as _incident_models  # noqa: F401
 
 configure_logging("DEBUG" if settings.app_env == "development" else "INFO")
 
@@ -42,6 +45,7 @@ app.add_middleware(
 
 install_exception_handlers(app)
 app.include_router(health_router)
+app.include_router(auth_router, prefix="/api/v1")
 app.include_router(incidents_router, prefix="/api/v1")
 
 
