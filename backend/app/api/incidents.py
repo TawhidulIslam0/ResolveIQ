@@ -1,56 +1,66 @@
+import enum
+import uuid
 from datetime import datetime, timezone
-from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, desc
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.db.session import get_db
-from app.models.incident import Incident, IncidentStatus
-from app.schemas.incident import IncidentCreate, IncidentRead, IncidentUpdate
-from app.services.ai import analyze_incident
 
-router = APIRouter(prefix="/incidents", tags=["incidents"])
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, JSON, Sequence, String, Text
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-@router.get("", response_model=list[IncidentRead])
-async def list_incidents(status: IncidentStatus | None = None, limit: int = Query(50, ge=1, le=200), db: AsyncSession = Depends(get_db)):
-    query = select(Incident).order_by(desc(Incident.created_at)).limit(limit)
-    if status:
-        query = query.where(Incident.status == status)
-    result = await db.execute(query)
-    return result.scalars().all()
 
-@router.post("", response_model=IncidentRead, status_code=201)
-async def create_incident(payload: IncidentCreate, db: AsyncSession = Depends(get_db)):
-    incident = Incident(title=payload.title, description=payload.description, severity=payload.severity,
-        priority=payload.priority, service_name=payload.service_name, source=payload.source,
-        metadata_json=payload.metadata)
-    db.add(incident)
-    await db.commit()
-    await db.refresh(incident)
-    return incident
+class Base(DeclarativeBase):
+    pass
 
-@router.get("/{incident_id}", response_model=IncidentRead)
-async def get_incident(incident_id: UUID, db: AsyncSession = Depends(get_db)):
-    incident = await db.get(Incident, incident_id)
-    if not incident:
-        raise HTTPException(404, "Incident not found")
-    return incident
 
-@router.patch("/{incident_id}", response_model=IncidentRead)
-async def update_incident(incident_id: UUID, payload: IncidentUpdate, db: AsyncSession = Depends(get_db)):
-    incident = await db.get(Incident, incident_id)
-    if not incident:
-        raise HTTPException(404, "Incident not found")
-    for key, value in payload.model_dump(exclude_unset=True).items():
-        setattr(incident, key, value)
-    if incident.status == IncidentStatus.RESOLVED and incident.resolved_at is None:
-        incident.resolved_at = datetime.now(timezone.utc)
-    await db.commit()
-    await db.refresh(incident)
-    return incident
+class IncidentStatus(str, enum.Enum):
+    NEW = "NEW"
+    TRIAGING = "TRIAGING"
+    INVESTIGATING = "INVESTIGATING"
+    IDENTIFIED = "IDENTIFIED"
+    MONITORING = "MONITORING"
+    RESOLVED = "RESOLVED"
+    CLOSED = "CLOSED"
 
-@router.post("/{incident_id}/analyze")
-async def analyze(incident_id: UUID, db: AsyncSession = Depends(get_db)):
-    incident = await db.get(Incident, incident_id)
-    if not incident:
-        raise HTTPException(404, "Incident not found")
-    return await analyze_incident(incident.title, incident.description, incident.severity.value)
+
+class Severity(str, enum.Enum):
+    SEV1 = "SEV1"
+    SEV2 = "SEV2"
+    SEV3 = "SEV3"
+    SEV4 = "SEV4"
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+    __table_args__ = (
+        Index("ix_incidents_status_created", "status", "created_at"),
+        Index("ix_incidents_org_status_created", "organization_id", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    incident_number: Mapped[int] = mapped_column(
+        Integer, Sequence("incident_number_seq"), unique=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[IncidentStatus] = mapped_column(Enum(IncidentStatus), default=IncidentStatus.NEW)
+    severity: Mapped[Severity] = mapped_column(Enum(Severity), default=Severity.SEV3)
+    priority: Mapped[int] = mapped_column(Integer, default=3)
+    service_name: Mapped[str] = mapped_column(String(150), default="Unassigned")
+    source: Mapped[str] = mapped_column(String(80), default="manual")
+    assigned_team: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    assigned_to: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column("metadata", JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
