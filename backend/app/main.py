@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -16,6 +17,7 @@ from app.core.logging_context import (
 from app.db.session import engine
 from app.models import auth as _auth_models  # noqa: F401
 from app.models import incident as _incident_models  # noqa: F401
+from app.services.outbox import run_outbox_publisher
 
 configure_logging("DEBUG" if settings.app_env == "development" else "INFO")
 
@@ -23,8 +25,18 @@ configure_logging("DEBUG" if settings.app_env == "development" else "INFO")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Schema changes are applied via Alembic (alembic upgrade head), not create_all.
-    yield
-    await engine.dispose()
+    stop_publisher = asyncio.Event()
+    publisher_task = asyncio.create_task(run_outbox_publisher(stop_publisher))
+    try:
+        yield
+    finally:
+        stop_publisher.set()
+        publisher_task.cancel()
+        try:
+            await publisher_task
+        except asyncio.CancelledError:
+            pass
+        await engine.dispose()
 
 
 app = FastAPI(
