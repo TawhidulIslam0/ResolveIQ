@@ -1,7 +1,18 @@
 import enum
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Text, DateTime, Integer, Enum, JSON, Index, Sequence
+from sqlalchemy import (
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    Sequence,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -23,12 +34,32 @@ class Severity(str, enum.Enum):
     SEV3 = "SEV3"
     SEV4 = "SEV4"
 
+
+incident_number_seq = Sequence("incident_number_seq")
+
+
 class Incident(Base):
     __tablename__ = "incidents"
-    __table_args__ = (Index("ix_incidents_status_created", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_incidents_status_created", "status", "created_at"),
+        Index("ix_incidents_org_status_created", "organization_id", "status", "created_at"),
+        UniqueConstraint("organization_id", "id", name="uq_incidents_org_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    incident_number: Mapped[int] = mapped_column(Integer, Sequence("incident_number_seq"), unique=True, index=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    incident_number: Mapped[int] = mapped_column(
+        Integer,
+        incident_number_seq,
+        server_default=incident_number_seq.next_value(),
+        unique=True,
+        index=True,
+    )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[IncidentStatus] = mapped_column(Enum(IncidentStatus), default=IncidentStatus.NEW)
