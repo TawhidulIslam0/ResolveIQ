@@ -12,7 +12,7 @@ from app.core.security import create_access_token, hash_password
 from app.db.session import get_db
 from app.main import app
 from app.models.auth import OrgRole, Organization, OrganizationMembership, User
-from app.models.incident import Incident
+from app.models.incident import Incident, Severity
 
 
 @pytest.mark.asyncio
@@ -53,8 +53,8 @@ async def test_rls_and_rbac_cross_tenant_isolation() -> None:
         ])
         await setup_db.flush()
 
-        inc_a = Incident(organization_id=org_a_id, title="Org A DB Outage", severity="high")
-        inc_b = Incident(organization_id=org_b_id, title="Org B API Latency", severity="low")
+        inc_a = Incident(organization_id=org_a_id, title="Org A DB Outage", severity=Severity.SEV1)
+        inc_b = Incident(organization_id=org_b_id, title="Org B API Latency", severity=Severity.SEV4)
         setup_db.add_all([inc_a, inc_b])
         await setup_db.commit()
 
