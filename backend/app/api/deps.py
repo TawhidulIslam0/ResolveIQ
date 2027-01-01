@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.security import decode_access_token
 from app.db.session import get_db
-from app.models.auth import OrgRole, OrganizationMembership, User
+from app.models.auth import OrgRole, Organization, OrganizationMembership, User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -67,7 +67,7 @@ async def get_auth_context(
     try:
         user_id = uuid.UUID(str(payload["sub"]))
         organization_id = uuid.UUID(str(payload["org_id"]))
-        role = OrgRole(str(payload["role"]))
+        OrgRole(str(payload["role"]))
         token_version = int(payload["ver"])
     except (KeyError, ValueError, TypeError) as exc:
         raise HTTPException(
@@ -104,6 +104,17 @@ async def get_auth_context(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User is not an active member of this organization",
         )
+
+    organization = (
+        await db.execute(
+            select(Organization).where(
+                Organization.id == organization_id,
+                Organization.is_active.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if organization is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization is inactive")
 
     return AuthContext(
         user_id=user.id,
