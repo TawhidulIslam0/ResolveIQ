@@ -1,5 +1,46 @@
 # Database design target
 
+## Current backend schema
+
+The running backend currently migrates these tables:
+
+| Table | Purpose |
+|---|---|
+| `organizations` | Tenant/workspace |
+| `users` | Login identity and token version |
+| `organization_memberships` | User-to-tenant role |
+| `refresh_tokens` | Hashed, expiring, rotating refresh sessions |
+| `incidents` | Tenant-scoped incident records |
+| `outbox_events` | Transactional events waiting for Kafka publication |
+| `consumer_inbox` | Consumer/event idempotency keys |
+| `dead_letter_events` | Exhausted publisher/consumer records for operator inspection |
+
+Migration revisions are linear: initial incidents, auth/multitenancy/RLS,
+incident sequence and refresh self-reference, tenant/status index, redundant
+lookup-index cleanup, then outbox/inbox/dead-letter. Migrations do not call
+`create_all()`. The incident sequence migration initializes from the existing
+maximum incident number and preserves existing incident rows.
+
+From the repository root in PowerShell:
+
+```powershell
+backend\.venv\Scripts\python.exe -m alembic current
+backend\.venv\Scripts\python.exe -m alembic upgrade head
+backend\.venv\Scripts\python.exe -m alembic check
+```
+
+Downgrades are schema changes and can remove outbox/inbox/dead-letter data.
+Review the target revision and take a backup before using `alembic downgrade`
+against a database with data.
+
+Runtime requests set `app.current_org_id` and `app.is_platform_admin`
+transaction-locally. Tenant-owned read/write paths also filter by the
+authenticated organization ID. For deployment, use a non-superuser runtime
+database role; superusers bypass PostgreSQL RLS.
+
+The remaining sections describe the broader future data model, not tables
+claimed to exist in the current migrations.
+
 The runnable starter currently creates an `incidents` table for local development. The full product should add these domain tables through Alembic migrations. All tenant-owned rows must carry `organization_id` and enforce tenant consistency with composite foreign keys and RLS.
 
 | Domain | Tables |
