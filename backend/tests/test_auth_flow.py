@@ -86,6 +86,17 @@ async def test_refresh_rotation_reuse_detection_and_switch_org() -> None:
             assert switch_resp.status_code == 200
             assert switch_resp.json()["organization_id"] == str(org_2_id)
             assert switch_resp.json()["role"] == OrgRole.VIEWER.value
+
+            revoked = await client.post(
+                "/api/v1/auth/revoke-all",
+                headers={"Authorization": f"Bearer {switch_resp.json()['access_token']}"},
+            )
+            assert revoked.status_code == 200
+            denied = await client.get(
+                "/api/v1/incidents",
+                headers={"Authorization": f"Bearer {switch_resp.json()['access_token']}"},
+            )
+            assert denied.status_code == 401
     finally:
         app.dependency_overrides.clear()
         async with SessionLocal() as cleanup_db:
