@@ -4,7 +4,8 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -15,7 +16,11 @@ from app.core.security import (
     refresh_expiry,
     verify_password,
 )
-from app.models.auth import Organization, OrganizationMembership, RefreshToken, User
+from app.models.auth import OrgRole, Organization, OrganizationMembership, RefreshToken, User
+
+
+async def _allow_unscoped_auth_queries(db: AsyncSession) -> None:
+    await db.execute(text("SELECT set_config('app.is_platform_admin', 'true', true)"))
 
 
 async def _issue_token_pair(
@@ -64,6 +69,7 @@ async def login_user(
     password: str,
     organization_slug: str | None = None,
 ) -> dict:
+    await _allow_unscoped_auth_queries(db)
     normalized_email = email.strip().lower()
     user = (
         await db.execute(select(User).where(User.email == normalized_email))
@@ -86,7 +92,7 @@ async def login_user(
     if row is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No active organization membership")
 
-    membership, _org = row
+    membership = row[0]
     access_token, raw_refresh = await _issue_token_pair(db, user=user, membership=membership)
     await db.commit()
 
@@ -101,9 +107,14 @@ async def login_user(
 
 
 async def rotate_refresh_token(db: AsyncSession, *, raw_refresh_token: str) -> dict:
+    await _allow_unscoped_auth_queries(db)
     token_hash = hash_refresh_token(raw_refresh_token)
     token_row = (
-        await db.execute(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+        await db.execute(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+            .with_for_update()
+        )
     ).scalar_one_or_none()
     if token_row is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
@@ -157,10 +168,27 @@ async def rotate_refresh_token(db: AsyncSession, *, raw_refresh_token: str) -> d
 
 
 async def logout_refresh_token(db: AsyncSession, *, raw_refresh_token: str) -> None:
+    await _allow_unscoped_auth_queries(db)
     token_hash = hash_refresh_token(raw_refresh_token)
     await db.execute(
         update(RefreshToken)
         .where(RefreshToken.token_hash == token_hash, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
+    await db.commit()
+
+
+async def revoke_user_sessions(db: AsyncSession, *, user_id: uuid.UUID) -> None:
+    await _allow_unscoped_auth_queries(db)
+    user = (
+        await db.execute(select(User).where(User.id == user_id).with_for_update())
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Inactive user")
+    user.token_version += 1
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
         .values(revoked_at=datetime.now(timezone.utc))
     )
     await db.commit()
@@ -172,6 +200,7 @@ async def switch_organization(
     user_id: uuid.UUID,
     target_organization_id: uuid.UUID,
 ) -> dict:
+    await _allow_unscoped_auth_queries(db)
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Inactive user")
@@ -190,7 +219,7 @@ async def switch_organization(
     if row is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of target organization")
 
-    membership, _org = row
+    membership = row[0]
     access_token, raw_refresh = await _issue_token_pair(db, user=user, membership=membership)
     await db.commit()
 
@@ -201,4 +230,45 @@ async def switch_organization(
         "expires_in": settings.access_token_expire_minutes * 60,
         "organization_id": membership.organization_id,
         "role": membership.role.value if hasattr(membership.role, "value") else str(membership.role),
+    }
+
+
+async def register_user(
+    db: AsyncSession,
+    *,
+    email: str,
+    password_hash: str,
+    full_name: str,
+    organization_name: str,
+    organization_slug: str,
+) -> dict:
+    await _allow_unscoped_auth_queries(db)
+    user = User(email=email.strip().lower(), password_hash=password_hash, full_name=full_name.strip())
+    organization = Organization(slug=organization_slug.strip().lower(), name=organization_name.strip())
+    db.add_all([user, organization])
+    try:
+        await db.flush()
+        membership = OrganizationMembership(
+            user_id=user.id,
+            organization_id=organization.id,
+            role=OrgRole.OWNER,
+        )
+        db.add(membership)
+        await db.flush()
+        access_token, raw_refresh = await _issue_token_pair(db, user=user, membership=membership)
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email or organization slug is already registered",
+        ) from exc
+
+    return {
+        "access_token": access_token,
+        "refresh_token": raw_refresh,
+        "token_type": "bearer",
+        "expires_in": settings.access_token_expire_minutes * 60,
+        "organization_id": organization.id,
+        "role": OrgRole.OWNER.value,
     }
